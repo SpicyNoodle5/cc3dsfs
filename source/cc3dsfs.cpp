@@ -8,6 +8,7 @@
 #endif
 #include <fstream>
 #include <sstream>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 #include <mutex>
@@ -827,8 +828,27 @@ static int mainVideoOutputCall(AudioData* audio_data, CaptureData* capture_data,
 					else {
 						video_data_type = data_buffer->buffer_video_data_type;
 						bool conversion_success = convertVideoToOutput(out_buf, endianness, data_buffer, &capture_data->status, frontend_data.display_data.interleaved_3d);
-						if(!conversion_success)
+						CaptureDevice* chosen_device = &capture_data->status.device;
+						if(!conversion_success) {
 							UpdateOutText(out_text_data, "", "Video conversion failed...", TEXT_KIND_NORMAL);
+						} else if (chosen_device->cc_type == CAPTURE_CONN_USB) {
+							// Write frame data to its own named pipe
+							static FILE* pipe_file = nullptr;
+							static bool pipe_checked = false;
+							if (!pipe_checked) {
+								pipe_file = fopen("\\\\.\\pipe\\cc3dsfs_pipe", "wb");
+								pipe_checked = true;
+							}
+							if (pipe_file) {
+								const size_t frame_bytes = WIDTH_DS * (HEIGHT_DS * 2) * sizeof(uint16_t);
+								if (fwrite(out_buf, 1, frame_bytes, pipe_file) != frame_bytes) {
+									fclose(pipe_file);
+									pipe_file = nullptr;
+								} else {
+									fflush(pipe_file);
+								}
+							}
+						}
 					}
 					last_valid_frame_time = std::chrono::high_resolution_clock::now();
 					no_data_consecutive = 0;
