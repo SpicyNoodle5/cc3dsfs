@@ -3,9 +3,15 @@
 #include "usb_generic.hpp"
 
 #include <libusb.h>
+#include <atomic>
 #include <cstring>
+#include <cstdio>
 #include <chrono>
 #include <iostream>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 // Adapted from sample code provided by Loopy
 
@@ -15,6 +21,8 @@
 
 #define FIRST_3D_VERSION 6
 #define CAPTURE_SKIP_TIMEOUT_SECONDS 1.0
+
+extern std::atomic<uint64_t> g_usb_frames;
 
 enum usb_capture_status {
 	USB_CAPTURE_SUCCESS = 0,
@@ -313,6 +321,7 @@ static void process_usb_capture_result(usb_capture_status result, std::chrono::t
 			if(capture_data->status.cooldown_curr_in)
 				capture_data->status.cooldown_curr_in = capture_data->status.cooldown_curr_in - 1;
 			capture_data->data_buffers.WriteToBuffer(NULL, read_amount, diff.count(), &capture_data->status.device, 0);
+			g_usb_frames.fetch_add(1, std::memory_order_relaxed);
 			capture_data->status.video_wait.unlock();
 			capture_data->status.audio_wait.unlock();
 			break;
@@ -406,6 +415,11 @@ uint64_t usb_get_video_in_size(CaptureData* capture_data, bool override_3d) {
 void usb_capture_main_loop(CaptureData* capture_data) {
 	if(!usb_is_initialized())
 		return;
+	
+	#ifdef _WIN32
+	// Highest priority so competition for CPU resources (e.g video encoding) doesn't delay vend_out calls as much
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    #endif
 
 	std::chrono::time_point<std::chrono::high_resolution_clock> clock_start = std::chrono::high_resolution_clock::now();
 	bool done = false;

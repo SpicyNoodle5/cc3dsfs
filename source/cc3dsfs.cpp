@@ -10,8 +10,10 @@
 #include <sstream>
 #include <cstdio>
 #include <cstring>
+#include <cstdint>
 #include <thread>
 #include <mutex>
+#include <atomic>
 #include <chrono>
 #include <queue>
 
@@ -36,6 +38,10 @@
 #else
 #define PERIOD_CONNECTION_TRY_TIMEOUT 0.5
 #endif
+
+// Count received USB frames and total piped frames
+std::atomic<uint64_t> g_usb_frames{0};
+static uint64_t g_piped_frames = 0;
 
 struct override_all_data {
 	override_win_data override_top_bot_data;
@@ -832,20 +838,33 @@ static int mainVideoOutputCall(AudioData* audio_data, CaptureData* capture_data,
 						if(!conversion_success) {
 							UpdateOutText(out_text_data, "", "Video conversion failed...", TEXT_KIND_NORMAL);
 						} else if (chosen_device->cc_type == CAPTURE_CONN_USB) {
-							// Write frame data to its own named pipe
+							// Write frame data to a named pipe
 							static FILE* pipe_file = nullptr;
 							static bool pipe_checked = false;
+							static uint64_t usb_baseline = 0;
+							usb_baseline = g_usb_frames.load(std::memory_order_relaxed);
 							if (!pipe_checked) {
 								pipe_file = fopen("\\\\.\\pipe\\cc3dsfs_pipe", "wb");
 								pipe_checked = true;
 							}
 							if (pipe_file) {
 								const size_t frame_bytes = WIDTH_DS * (HEIGHT_DS * 2) * sizeof(uint16_t);
-								if (fwrite(out_buf, 1, frame_bytes, pipe_file) != frame_bytes) {
+								// Copy the output buffer so it's safe from being overwritten while fwrite executes
+								static uint8_t pipe_copy[256 * 384 * 2];
+								memcpy(pipe_copy, out_buf, frame_bytes);
+								if (fwrite(pipe_copy, 1, frame_bytes, pipe_file) != frame_bytes) {
 									fclose(pipe_file);
 									pipe_file = nullptr;
 								} else {
 									fflush(pipe_file);
+									g_piped_frames++;
+									// Check for dropped USB frames
+									uint64_t expected = g_usb_frames.load(std::memory_order_relaxed) - usb_baseline;
+									if (expected > g_piped_frames) {
+										uint64_t dropped = expected - g_piped_frames;
+										fprintf(stderr, "[DROP WARNING] At piped frame %llu: missed %llu USB frame(s)!\n", g_piped_frames, dropped);
+										usb_baseline += dropped; // Re-baseline so it only alerts once per drop event
+            						}
 								}
 							}
 						}
